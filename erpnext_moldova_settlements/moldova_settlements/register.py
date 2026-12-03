@@ -6,7 +6,7 @@
 import frappe
 from frappe import _
 from frappe.model.naming import set_new_name
-from frappe.utils import cint, flt, formatdate, getdate
+from frappe.utils import add_days, cint, flt, formatdate, getdate
 
 from erpnext_moldova_settlements.moldova_settlements.parsers.register_file import (
 	CARD_FEE_DESCRIPTION,
@@ -19,6 +19,8 @@ from erpnext_moldova_settlements.moldova_settlements.parsers.register_file impor
 )
 
 INVOICE_FEE_SOURCES = ("NovaPay", "MegaMega")
+MAIB_SOURCES = ("MAIB POS", "MAIB Ecomm")
+PAYOUT_LOOKAHEAD_DAYS = 10
 MONEY_FIELDS = (
 	"payment_amount",
 	"fee_amount",
@@ -212,8 +214,6 @@ def fill_payment_documents(doc):
 	for row in doc.payments:
 		if row.payment_entry or row.sales_invoice:
 			continue
-		if doc.source == "MAIB POS" and not reference_field:
-			continue
 		candidates = _free_candidates(doc, row, reference_field, used_payments, used_invoices)
 		if len(candidates) != 1:
 			continue
@@ -272,13 +272,7 @@ def fill_deposit_transactions(doc):
 	for row in doc.deposits:
 		if row.bank_transaction:
 			continue
-		matches = [
-			bt
-			for bt in _bank_transactions(doc, row.credit_date, description, "deposit", settings.supplier)
-			if bt.name not in used and flt(bt.deposit, 2) == flt(row.transfer_amount, 2)
-		]
-		if "ecomm" not in _normalize(description):
-			matches = [bt for bt in matches if "ecomm" not in _normalize(bt.description)]
+		matches = _deposit_matches(doc, row, description, settings.supplier, used)
 		if len(matches) != 1:
 			continue
 		row.bank_transaction = matches[0].name
@@ -1118,6 +1112,71 @@ def _commission_invoices(doc, supplier, month):
 	return matches
 
 
+_LINK_AMOUNT = {
+	"Payment Entry": ("paid_amount", {"paid_amount", "received_amount", "base_paid_amount", "base_received_amount"}),
+	"Sales Invoice": (
+		"grand_total",
+		{"grand_total", "rounded_total", "base_grand_total", "outstanding_amount", "base_rounded_total", "base_outstanding_amount"},
+	),
+	"Bank Transaction": ("deposit", {"deposit", "withdrawal", "unallocated_amount"}),
+}
+_LINK_CURRENCY = {
+	"Payment Entry": ("paid_to_account_currency", {"paid_from_account_currency", "paid_to_account_currency"}),
+	"Sales Invoice": ("currency", {"currency"}),
+	"Bank Transaction": ("currency", {"currency"}),
+}
+_TEXT_FIELDTYPES = {"Data", "Text", "Small Text", "Long Text", "Link", "Select", "Read Only", "Text Editor"}
+
+
+def document_link_query(doctype, txt, searchfield, start, page_len, filters):
+	"""Link search that keeps the usual columns and adds amount and currency."""
+	if doctype not in _LINK_AMOUNT:
+		return []
+	from frappe.desk.search import get_std_fields_list
+
+	filters = frappe.parse_json(filters) if isinstance(filters, str) else (filters or {})
+	meta = frappe.get_meta(doctype)
+	shown = get_std_fields_list(meta, searchfield or "name")
+	amount_field, amount_fields = _LINK_AMOUNT[doctype]
+	currency_field, currency_fields = _LINK_CURRENCY[doctype]
+	needed = list(shown)
+	for field in (amount_field, currency_field, "deposit", "withdrawal"):
+		if field and meta.has_field(field) and field not in needed:
+			needed.append(field)
+	or_filters = []
+	if txt:
+		for field in shown:
+			field_meta = meta.get_field(field)
+			if field == "name" or (field_meta and field_meta.fieldtype in _TEXT_FIELDTYPES):
+				or_filters.append([doctype, field, "like", f"%{txt}%"])
+	rows = frappe.get_list(
+		doctype,
+		filters=filters,
+		or_filters=or_filters or None,
+		fields=needed,
+		start=cint(start),
+		page_length=cint(page_len) or 20,
+		order_by="modified desc",
+	)
+	found = []
+	for row in rows:
+		values = [row.get(field) for field in shown]
+		if not amount_fields.intersection(shown):
+			values.append(_link_amount(doctype, row))
+		if not currency_fields.intersection(shown):
+			values.append(row.get(currency_field) or "")
+		found.append(tuple(values))
+	return found
+
+
+def _link_amount(doctype, row):
+	if doctype == "Bank Transaction":
+		amount = row.deposit or row.withdrawal or 0
+	else:
+		amount = row.get(_LINK_AMOUNT[doctype][0]) or 0
+	return f"{flt(amount, 2):.2f}"
+
+
 def commission_invoice_query(doctype, txt, searchfield, start, page_len, filters):
 	del doctype, searchfield
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
@@ -1427,32 +1486,57 @@ def _free_candidates(doc, row, reference_field, used_payments, used_invoices, ig
 
 
 def _payment_candidates(doc, row, reference_field, ignore_customer=False):
-	found = []
-	payment_filters = {
+	invoices = _sales_invoice_candidates(doc, row, reference_field, ignore_customer)
+	if doc.source == "MAIB POS":
+		if invoices:
+			return invoices
+		return _receive_payment_candidates(doc, row, ignore_customer, _payment_match_date(row))
+	return _receive_payment_candidates(doc, row, ignore_customer) + invoices
+
+
+def _payment_match_date(row):
+	if row.payment_date or row.transfer_date:
+		return getdate(row.payment_date or row.transfer_date)
+	return None
+
+
+def _receive_payment_candidates(doc, row, ignore_customer, posting_date=None):
+	filters = {
 		"company": doc.company,
 		"docstatus": 1,
 		"payment_type": "Receive",
 		"paid_amount": flt(row.payment_amount, 2),
 	}
 	if doc.clearing_account:
-		payment_filters["paid_to"] = doc.clearing_account
+		filters["paid_to"] = doc.clearing_account
 	if doc.mode_of_payment:
-		payment_filters["mode_of_payment"] = doc.mode_of_payment
+		filters["mode_of_payment"] = doc.mode_of_payment
 	if row.customer and not ignore_customer:
-		payment_filters["party"] = row.customer
-	if doc.source != "MAIB POS":
-		found.extend(("payment_entry", name) for name in frappe.get_all("Payment Entry", filters=payment_filters, pluck="name"))
-	invoice_filters = {"company": doc.company, "docstatus": 1, "is_pos": 1}
+		filters["party"] = row.customer
+	if posting_date:
+		filters["posting_date"] = posting_date
+	if doc.source == "MAIB POS" and doc.currency:
+		filters["paid_to_account_currency"] = doc.currency
+	return [
+		("payment_entry", name) for name in frappe.get_all("Payment Entry", filters=filters, pluck="name")
+	]
+
+
+def _sales_invoice_candidates(doc, row, reference_field, ignore_customer):
+	filters = {"company": doc.company, "docstatus": 1, "is_pos": 1}
+	if doc.source == "MAIB POS" and doc.currency:
+		filters["currency"] = doc.currency
 	if row.customer and not ignore_customer:
-		invoice_filters["customer"] = row.customer
+		filters["customer"] = row.customer
 	if reference_field:
-		invoice_filters[reference_field] = row.external_number
-	elif doc.source == "MAIB POS":
-		return []
-	for name in frappe.get_all("Sales Invoice", filters=invoice_filters, pluck="name"):
-		if _invoice_has_payment(name, row.payment_amount, doc.mode_of_payment if doc.source == "MAIB POS" else None):
-			found.append(("sales_invoice", name))
-	return found
+		filters[reference_field] = row.external_number
+	mode = doc.mode_of_payment if doc.source == "MAIB POS" else None
+	account = doc.clearing_account if doc.source == "MAIB POS" else None
+	return [
+		("sales_invoice", name)
+		for name in frappe.get_all("Sales Invoice", filters=filters, pluck="name")
+		if _invoice_has_payment(name, row.payment_amount, mode, account)
+	]
 
 
 def _invoice_has_payment(invoice, amount, mode_of_payment=None, account=None):
@@ -1506,6 +1590,33 @@ def _payout_settings(doc):
 	if not doc.bank_account:
 		frappe.throw(_("Set the bank account."))
 	return settings
+
+
+def _deposit_matches(doc, row, description, supplier, used):
+	"""Match a payout by amount, starting on the statement date.
+
+	MAIB pays a weekend or holiday as its own transfer on the next working day,
+	so those sources keep looking one day at a time for up to ten days.
+	The first day that has a match wins; several matches on that day stay unresolved.
+	"""
+	start = getdate(row.credit_date)
+	span = PAYOUT_LOOKAHEAD_DAYS if doc.source in MAIB_SOURCES else 0
+	for offset in range(span + 1):
+		matches = _deposits_on_date(doc, add_days(start, offset), row.transfer_amount, description, supplier, used)
+		if matches:
+			return matches
+	return []
+
+
+def _deposits_on_date(doc, credit_date, amount, description, supplier, used):
+	matches = [
+		bt
+		for bt in _bank_transactions(doc, credit_date, description, "deposit", supplier)
+		if bt.name not in used and flt(bt.deposit, 2) == flt(amount, 2)
+	]
+	if "ecomm" not in _normalize(description):
+		matches = [bt for bt in matches if "ecomm" not in _normalize(bt.description)]
+	return matches
 
 
 def _bank_transactions(doc, credit_date, description, amount_field, supplier):

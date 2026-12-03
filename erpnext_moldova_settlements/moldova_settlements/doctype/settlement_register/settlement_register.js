@@ -120,6 +120,9 @@ function set_invoice_query(frm) {
 	}));
 }
 
+const DOCUMENT_LINK_QUERY =
+	"erpnext_moldova_settlements.moldova_settlements.doctype.settlement_register.settlement_register.document_link_query";
+
 function set_payment_queries(frm) {
 	frm.set_query("payment_entry", "payments", (doc, cdt, cdn) => {
 		const row = locals[cdt][cdn];
@@ -131,7 +134,7 @@ function set_payment_queries(frm) {
 		if (row.customer) {
 			filters.party = row.customer;
 		}
-		return {filters};
+		return {query: DOCUMENT_LINK_QUERY, filters};
 	});
 	frm.set_query("sales_invoice", "payments", (doc, cdt, cdn) => {
 		const row = locals[cdt][cdn];
@@ -143,8 +146,15 @@ function set_payment_queries(frm) {
 		if (row.customer) {
 			filters.customer = row.customer;
 		}
-		return {filters};
+		return {query: DOCUMENT_LINK_QUERY, filters};
 	});
+	for (const table of ["fees", "deposits", "reference_rows"]) {
+		frm.set_query("payment_entry", table, () => ({query: DOCUMENT_LINK_QUERY}));
+	}
+	for (const table of ["deposits", "fee_debits", "reference_rows"]) {
+		frm.set_query("bank_transaction", table, () => ({query: DOCUMENT_LINK_QUERY}));
+	}
+	frm.set_query("sales_invoice", "reference_rows", () => ({query: DOCUMENT_LINK_QUERY}));
 }
 
 function fill_customer_from_link(frm, cdt, cdn) {

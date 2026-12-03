@@ -18,6 +18,7 @@ from erpnext_moldova_settlements.moldova_settlements.doctype.settlement_register
 from erpnext_moldova_settlements.moldova_settlements.register import (
 	_invoice_reference_field,
 	create_payment_entries,
+	_deposit_matches,
 	fill_deposit_transactions,
 	fill_fee_debits,
 	fill_payment_documents,
@@ -620,6 +621,86 @@ class TestSettlementRegister(FrappeTestCase):
 		fill_deposit_transactions(doc)
 		self.assertEqual(doc.deposits[0].bank_transaction, match)
 
+	def test_maib_pos_weekend_payouts_link_on_the_next_working_day(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-weekend",
+			[
+				self.row(41.07, 0, 41.07, "RRN-SAT", transfer_date="2026-09-05"),
+				self.row(42.08, 0, 42.08, "RRN-SUN", transfer_date="2026-09-06"),
+			],
+		)
+		description = "Transfer pentru operatiuni de acceptare a cardurilor"
+		saturday = self.bank_transaction(
+			deposit=41.07, description=description, supplier=self.supplier, date="2026-09-07"
+		)
+		sunday = self.bank_transaction(
+			deposit=42.08, description=description, supplier=self.supplier, date="2026-09-07"
+		)
+		fill_deposit_transactions(doc)
+		by_date = {str(frappe.utils.getdate(row.credit_date)): row.bank_transaction for row in doc.deposits}
+		self.assertEqual(by_date["2026-09-05"], saturday)
+		self.assertEqual(by_date["2026-09-06"], sunday)
+
+	def test_maib_deposit_search_reaches_ten_days_and_stops(self):
+		description = "Transfer pentru operatiuni de acceptare a cardurilor"
+		ecomm = (
+			"Transfer pentru operatiuni de acceptare a cardurilor la plata Ecomm "
+			"SAMPLE MERCHANT S.R.L. ( MDL 44.44 )"
+		)
+		match = self.bank_transaction(
+			deposit=44.44, description=ecomm, supplier=self.supplier, date="2026-07-11"
+		)
+		self.bank_transaction(deposit=44.45, description=description, supplier=self.supplier, date="2026-07-12")
+		doc = self._payout_search_doc("MAIB Ecomm")
+		row = frappe._dict(credit_date="2026-07-01", transfer_amount=44.44)
+		self.assertEqual(_deposit_matches(doc, row, ecomm, self.supplier, set())[0].name, match)
+		later = frappe._dict(credit_date="2026-07-01", transfer_amount=44.45)
+		self.assertFalse(_deposit_matches(doc, later, description, self.supplier, set()))
+		novapay = self._payout_search_doc("NovaPay")
+		self.bank_transaction(
+			deposit=44.46,
+			description="PLATA PENTRU RAMBURS PRIMIT CONFORM CONTRACT NR 100",
+			supplier=self.supplier,
+			date="2026-07-02",
+		)
+		self.assertFalse(
+			_deposit_matches(
+				novapay,
+				frappe._dict(credit_date="2026-07-01", transfer_amount=44.46),
+				"PLATA PENTRU RAMBURS PRIMIT",
+				self.supplier,
+				set(),
+			)
+		)
+
+	def test_maib_deposit_search_keeps_the_statement_date(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-same-day-first",
+			[self.row(62.22, 0, 62.22, "RRN-SAME-DAY", transfer_date="2026-08-02")],
+		)
+		description = "Transfer pentru operatiuni de acceptare a cardurilor"
+		same_day = self.bank_transaction(
+			deposit=62.22, description=description, supplier=self.supplier, date="2026-08-02"
+		)
+		self.bank_transaction(deposit=62.22, description=description, supplier=self.supplier, date="2026-08-03")
+		fill_deposit_transactions(doc)
+		self.assertEqual(doc.deposits[0].bank_transaction, same_day)
+
+	def test_maib_deposit_search_does_not_skip_an_ambiguous_day(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-ambiguous-day",
+			[self.row(61.11, 0, 61.11, "RRN-AMBIGUOUS", transfer_date="2026-08-01")],
+		)
+		description = "Transfer pentru operatiuni de acceptare a cardurilor"
+		self.bank_transaction(deposit=61.11, description=description, supplier=self.supplier, date="2026-08-01")
+		self.bank_transaction(deposit=61.11, description=description, supplier=self.supplier, date="2026-08-01")
+		self.bank_transaction(deposit=61.11, description=description, supplier=self.supplier, date="2026-08-02")
+		fill_deposit_transactions(doc)
+		self.assertFalse(doc.deposits[0].bank_transaction)
+
 	def test_megamega_deposit_search_links_the_net_payout(self):
 		doc = self.register(
 			"MegaMega",
@@ -684,21 +765,82 @@ class TestSettlementRegister(FrappeTestCase):
 		self.assertEqual(doc.fee_debits[0].journal_entry, journal)
 		self.assertFalse(doc.fees[0].journal_created)
 
-	def test_maib_pos_search_does_not_guess_a_payment_without_a_reference(self):
+	def test_link_search_shows_amount_and_currency(self):
+		from erpnext_moldova_settlements.moldova_settlements.doctype.settlement_register.settlement_register import (
+			document_link_query,
+		)
+
+		payment = self.payment(141.15)
+		invoice = self.pos_invoice(141.16)
+		bank_transaction = self.bank_transaction(deposit=141.17)
+		payment_row = document_link_query("Payment Entry", payment, "name", 0, 20, {"name": payment})[0]
+		invoice_row = document_link_query("Sales Invoice", invoice, "name", 0, 20, {"name": invoice})[0]
+		bank_row = document_link_query(
+			"Bank Transaction", bank_transaction, "name", 0, 20, {"name": bank_transaction}
+		)[0]
+		self.assertIn("141.15", [str(value) for value in payment_row])
+		self.assertIn("MDL", [str(value) for value in payment_row])
+		self.assertIn("MDL", [str(value) for value in invoice_row])
+		self.assertIn("141.17", [str(value) for value in bank_row])
+		self.assertIn("MDL", [str(value) for value in bank_row])
+
+	def test_maib_pos_search_links_one_pos_invoice(self):
 		doc = self.register(
 			"MAIB POS",
-			"MAIB-no-reference",
-			[self.row(100, 2.5, 97.5, "RRN-SEARCH")],
+			"MAIB-pos-invoice",
+			[self.row(137.41, 2.5, 134.91, "RRN-SEARCH")],
 		)
-		if _invoice_reference_field():
-			invoice = self.pos_invoice(100, reference="RRN-SEARCH")
-			fill_payment_documents(doc)
-			self.assertEqual(doc.payments[0].sales_invoice, invoice)
-			return
-		self.pos_invoice(100)
+		self.payment(137.41)
+		invoice = self.pos_invoice(137.41, reference="RRN-SEARCH")
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].sales_invoice, invoice)
+		self.assertFalse(doc.payments[0].payment_entry)
+		self.assertEqual(doc.payments[0].customer, self.customer)
+
+	def test_maib_pos_search_leaves_two_pos_invoices_empty(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-two-invoices",
+			[self.row(137.42, 2.5, 134.92, "RRN-AMBIGUOUS")],
+		)
+		self.payment(137.42)
+		self.pos_invoice(137.42)
+		self.pos_invoice(137.42)
+		fill_payment_documents(doc)
+		self.assertFalse(doc.payments[0].sales_invoice)
+		self.assertFalse(doc.payments[0].payment_entry)
+
+	def test_maib_pos_search_links_one_payment_when_no_invoice(self):
+		row = self.row(137.44, 2.5, 134.94, "RRN-PE")
+		row["payment_date"] = "2026-09-07"
+		doc = self.register("MAIB POS", "MAIB-payment-entry", [row])
+		payment = self.payment(137.44)
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].payment_entry, payment)
+		self.assertFalse(doc.payments[0].sales_invoice)
+		self.assertEqual(doc.payments[0].customer, self.customer)
+
+	def test_maib_pos_search_ignores_a_payment_on_another_date(self):
+		row = self.row(137.45, 2.5, 134.95, "RRN-OTHER-DAY")
+		row["payment_date"] = "2026-09-08"
+		doc = self.register("MAIB POS", "MAIB-other-day", [row])
+		self.payment(137.45)
 		fill_payment_documents(doc)
 		self.assertFalse(doc.payments[0].payment_entry)
 		self.assertFalse(doc.payments[0].sales_invoice)
+
+	def test_maib_pos_search_uses_the_reference_when_the_invoice_stores_it(self):
+		if not _invoice_reference_field():
+			self.skipTest("Sales Invoice has no transaction reference")
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-reference",
+			[self.row(137.43, 2.5, 134.93, "RRN-SEARCH")],
+		)
+		self.pos_invoice(137.43, reference="RRN-OTHER")
+		invoice = self.pos_invoice(137.43, reference="RRN-SEARCH")
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].sales_invoice, invoice)
 
 	def _inbox_with_register_file(self, path):
 		if not frappe.db.exists("DocType", "Supplier Inbox Email"):
@@ -959,9 +1101,9 @@ class TestSettlementRegister(FrappeTestCase):
 		doc.insert()
 		return doc
 
-	def row(self, payment, fee, net, external_number, customer=None):
+	def row(self, payment, fee, net, external_number, customer=None, transfer_date="2026-09-07"):
 		values = {
-			"transfer_date": "2026-09-07",
+			"transfer_date": transfer_date,
 			"payment_amount": payment,
 			"fee_amount": fee,
 			"net_amount": net,
@@ -1023,15 +1165,23 @@ class TestSettlementRegister(FrappeTestCase):
 		invoice.submit()
 		return invoice.name
 
-	def bank_transaction(self, withdrawal=0, deposit=0, description="", supplier=None):
+	def _payout_search_doc(self, source):
+		doc = frappe.new_doc("Settlement Register")
+		doc.company = COMPANY
+		doc.source = source
+		doc.bank_account = self.bank_account
+		return doc
+
+	def bank_transaction(self, withdrawal=0, deposit=0, description="", supplier=None, date="2026-09-07"):
 		doc = frappe.new_doc("Bank Transaction")
-		doc.date = "2026-09-07"
+		doc.date = date
 		doc.company = COMPANY
 		doc.bank_account = self.bank_account
 		doc.currency = "MDL"
 		doc.withdrawal = withdrawal
 		doc.deposit = deposit
 		doc.description = description
+		doc.reference_number = frappe.generate_hash(length=10)
 		if supplier:
 			doc.party_type = "Supplier"
 			doc.party = supplier
