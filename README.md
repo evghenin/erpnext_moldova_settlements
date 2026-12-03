@@ -53,9 +53,11 @@ The dot on a row is the same check, seen earlier. Green means the row is closed.
 
 ## Cases
 
-**The payment is already in ERPNext.** Identify Payment Documents finds one submitted Receive payment for the same company, amount, clearing account, and mode of payment. If the row already has a customer, the payment must be that customer. One match is written on the row. Two matches leave the row empty, and a person chooses. A payment already used on another open register is not offered again.
+**The payment is already in ERPNext.** For NovaPay, MegaMega, and MAIB Ecomm, Identify Payment Documents finds one submitted Receive payment for the same company, amount, clearing account, and mode of payment. If the row already has a customer, the payment must be that customer. One match is written on the row. Two matches leave the row empty, and a person chooses. A payment already used on another open register is not offered again.
 
-**The till already took the card payment.** For MAIB POS the search does not look for a Payment Entry. It looks for one submitted POS Sales Invoice whose transaction reference equals the row’s reference, paid with this mode of payment for this amount. If the Sales Invoice has no reference field, the search does nothing. NovaPay, MegaMega, and MAIB Ecomm look for Payment Entries, not for POS invoices.
+**The till already took the card payment.** For MAIB POS the search looks first for one submitted POS Sales Invoice paid with this mode of payment, for this amount, into the clearing account. When the invoice stores the transaction reference, that reference must equal the row. One invoice is written on the row. Two invoices leave the row empty, and a Payment Entry is not used instead. When no invoice matches, the search looks for one submitted Receive Payment Entry with this mode of payment, the same amount, the clearing account, and the payment date.
+
+The Payment Entry, Sales Invoice, and Bank Transaction lists on the register show the amount and the currency beside the document name.
 
 **Nothing was found, and the source is allowed to create a payment.** Create Missing Payments is a separate button, and only after submit. It posts a Receive payment for the row amount, the row’s customer, the clearing account, and the mode of payment. A reversal row is skipped. A row that already has a payment or a sales invoice is skipped. The customer can come from the row or from the default customer in settings. Until a payment is linked, that customer can still be changed. Once a customer is chosen, search and the link list stay on that customer.
 
@@ -81,7 +83,7 @@ A fee dated outside the invoice’s eFactura month is rejected. Fees allocated t
 
 ## What is set once
 
-Settlements Settings has one row per company and source. The row holds the clearing account, the fee account, the bank account, the supplier, the text required in the payout description, the mode of payment, and the default customer. Searching for payments that already exist, and creating a payment when nothing was found, are separate switches. For cards, creation stays off until the invoice carries the transaction reference: amount and time cannot tell a new payment from a sale that was already rung up.
+Settlements Settings has one row per company and source. The row holds the clearing account, the fee account, the bank account, the supplier, the text required in the payout description, the mode of payment, and the default customer. Searching for payments that already exist, and creating a payment when nothing was found, are separate switches. For MAIB POS, search uses the POS invoice first and a Payment Entry only when no invoice matches. Creating a payment stays off unless that search is not enough: a second Payment Entry would pay a till sale again.
 
 The fee account is used by MAIB Ecomm. NovaPay and MegaMega pay the commission Purchase Invoice instead. MAIB POS does not post a fee journal entry at all.
 

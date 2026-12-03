@@ -10,6 +10,7 @@ from erpnext_moldova_settlements.moldova_settlements.register import (
 	before_cancel_register,
 	before_submit_register,
 	commission_invoice_query as search_commission_invoices,
+	document_link_query as search_document_links,
 	create_payment_entries,
 	fill_fee_debits,
 	fill_deposit_transactions,
@@ -137,6 +138,11 @@ def identify_fee_debits(doc):
 @frappe.whitelist()
 def commission_invoice_query(doctype, txt, searchfield, start, page_len, filters):
 	return search_commission_invoices(doctype, txt, searchfield, start, page_len, filters)
+
+
+@frappe.whitelist()
+def document_link_query(doctype, txt, searchfield, start, page_len, filters):
+	return search_document_links(doctype, txt, searchfield, start, page_len, filters)
 
 
 @frappe.whitelist()

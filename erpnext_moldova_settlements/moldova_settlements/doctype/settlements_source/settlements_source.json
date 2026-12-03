@@ -77,7 +77,7 @@
    "reqd": 1
   },
   {
-   "description": "When set, payment search matches Payment Entries with this mode. MAIB POS also matches POS invoices paid with this mode. The card payment posts to the clearing account. The bank credit moves that amount from clearing to the bank account.",
+   "description": "When set, payment search matches Payment Entries with this mode. MAIB POS first matches POS invoices paid with this mode. If none match, it matches a Payment Entry with this mode, the same amount, and the payment date. The card payment posts to the clearing account. The bank credit moves that amount from clearing to the bank account.",
    "fieldname": "mode_of_payment",
    "fieldtype": "Link",
    "label": "Mode of Payment",
