@@ -131,7 +131,8 @@ function set_payment_queries(frm) {
 			docstatus: 1,
 			payment_type: "Receive",
 		};
-		if (row.customer) {
+		// MAIB POS rows carry the walk-in default; the Payment Entry may be another customer.
+		if (row.customer && doc.source !== "MAIB POS") {
 			filters.party = row.customer;
 		}
 		return {query: DOCUMENT_LINK_QUERY, filters};
