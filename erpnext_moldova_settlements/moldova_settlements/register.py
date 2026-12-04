@@ -219,10 +219,9 @@ def fill_payment_documents(doc):
 			continue
 		field, name = candidates[0]
 		row.set(field, name)
-		if not row.customer:
-			party = _document_customer(field, name)
-			if party:
-				row.customer = party
+		party = _document_customer(field, name)
+		if party:
+			row.customer = party
 		(used_payments if field == "payment_entry" else used_invoices).add(name)
 	_set_bullets(doc)
 
@@ -493,7 +492,10 @@ def _validate_linked_payment(doc, row):
 	):
 		frappe.throw(_("Payment Entry {0} cannot be linked to this register.").format(row.payment_entry))
 	if row.customer and row.customer != payment.party:
-		frappe.throw(_("Payment Entry {0} belongs to another customer.").format(row.payment_entry))
+		if doc.source == "MAIB POS":
+			row.customer = payment.party
+		else:
+			frappe.throw(_("Payment Entry {0} belongs to another customer.").format(row.payment_entry))
 	if flt(payment.paid_amount, 2) != flt(row.payment_amount, 2):
 		frappe.throw(_("Payment Entry {0} amount does not match the payment row.").format(row.payment_entry))
 	if payment.paid_to != doc.clearing_account:
@@ -1478,6 +1480,20 @@ def _document_customer(field, name):
 
 
 def _free_candidates(doc, row, reference_field, used_payments, used_invoices, ignore_customer=False):
+	if doc.source == "MAIB POS":
+		invoices = [
+			item
+			for item in _sales_invoice_candidates(doc, row, reference_field, ignore_customer)
+			if item[1] not in used_invoices
+		]
+		if invoices:
+			return invoices
+		# Walk-in default on the row; Payment Entry may be for the billed party.
+		return [
+			item
+			for item in _receive_payment_candidates(doc, row, True, _payment_match_date(row))
+			if item[1] not in used_payments
+		]
 	return [
 		item
 		for item in _payment_candidates(doc, row, reference_field, ignore_customer)
@@ -1490,7 +1506,7 @@ def _payment_candidates(doc, row, reference_field, ignore_customer=False):
 	if doc.source == "MAIB POS":
 		if invoices:
 			return invoices
-		return _receive_payment_candidates(doc, row, ignore_customer, _payment_match_date(row))
+		return _receive_payment_candidates(doc, row, True, _payment_match_date(row))
 	return _receive_payment_candidates(doc, row, ignore_customer) + invoices
 
 
@@ -1512,13 +1528,15 @@ def _receive_payment_candidates(doc, row, ignore_customer, posting_date=None):
 		filters["mode_of_payment"] = doc.mode_of_payment
 	if row.customer and not ignore_customer:
 		filters["party"] = row.customer
-	if posting_date:
-		filters["posting_date"] = posting_date
 	if doc.source == "MAIB POS" and doc.currency:
 		filters["paid_to_account_currency"] = doc.currency
+	if posting_date:
+		# MAIB POS: till payments are often posted later; the card day is reference_date.
+		filters["reference_date" if doc.source == "MAIB POS" else "posting_date"] = posting_date
 	names = frappe.get_all("Payment Entry", filters=filters, pluck="name")
 	if doc.source == "MAIB POS":
-		names = _documents_for_reference("Payment Entry", names, "reference_no", row.external_number)
+		# reference_no is often a till receipt, not the bank RRN — ignore it unless one PE equals the RRN.
+		names = _prefer_unique_reference(names, "Payment Entry", "reference_no", row.external_number)
 		if len(names) > 1:
 			names = _closest_documents("Payment Entry", names, row.get("transaction_datetime"))
 	return [("payment_entry", name) for name in names]
@@ -1555,6 +1573,15 @@ def _documents_for_reference(doctype, names, field, number):
 	if exact:
 		return exact
 	return [name for name in names if not stored.get(name)]
+
+
+def _prefer_unique_reference(names, doctype, field, number):
+	"""Keep every candidate unless exactly one document stores this reference."""
+	if not field or not number or len(names) <= 1:
+		return names
+	rows = frappe.get_all(doctype, filters={"name": ["in", names]}, fields=["name", field])
+	exact = [row.name for row in rows if row.get(field) == number]
+	return exact if len(exact) == 1 else names
 
 
 def _closest_documents(doctype, names, transaction_datetime):
