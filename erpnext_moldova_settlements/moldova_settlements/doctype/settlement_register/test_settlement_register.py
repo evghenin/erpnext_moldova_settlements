@@ -737,6 +737,77 @@ class TestSettlementRegister(FrappeTestCase):
 		debits = [row.bank_transaction for row in doc.fee_debits]
 		self.assertEqual(debits, [first, second])
 
+	def test_fee_debit_search_takes_a_card_type_subset(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-fee-subset",
+			[self.row(100, 3.03, 96.97, "RRN-FEE-SUBSET", transfer_date="2026-04-14")],
+		)
+		description = "Retinerea comisionului-operatiunile acceptare card"
+		first = self.bank_transaction(
+			withdrawal=1.21, description=description, supplier=self.supplier, date="2026-04-14"
+		)
+		second = self.bank_transaction(
+			withdrawal=1.82, description=description, supplier=self.supplier, date="2026-04-14"
+		)
+		extra = self.bank_transaction(
+			withdrawal=4.55, description=description, supplier=self.supplier, date="2026-04-14"
+		)
+		fill_fee_debits(doc)
+		debits = {row.bank_transaction for row in doc.fee_debits}
+		self.assertEqual(debits, {first, second})
+		self.assertNotIn(extra, debits)
+
+	def test_fee_debit_search_links_weekend_fees_on_the_next_working_day(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-fee-weekend",
+			[
+				self.row(100, 1.21, 98.79, "RRN-FEE-SAT", transfer_date="2026-04-18"),
+				self.row(100, 2.53, 97.47, "RRN-FEE-SUN", transfer_date="2026-04-19"),
+			],
+		)
+		description = "Retinerea comisionului-operatiunile acceptare card"
+		saturday = self.bank_transaction(
+			withdrawal=1.21, description=description, supplier=self.supplier, date="2026-04-20"
+		)
+		sunday_a = self.bank_transaction(
+			withdrawal=1.01, description=description, supplier=self.supplier, date="2026-04-20"
+		)
+		sunday_b = self.bank_transaction(
+			withdrawal=1.52, description=description, supplier=self.supplier, date="2026-04-20"
+		)
+		fill_fee_debits(doc)
+		by_fee = {
+			str(frappe.utils.getdate(row.credit_date)): [
+				debit.bank_transaction
+				for debit in doc.fee_debits
+				if debit.settlement_register_fee == row.name
+			]
+			for row in doc.fees
+		}
+		self.assertEqual(by_fee["2026-04-18"], [saturday])
+		self.assertEqual(sorted(by_fee["2026-04-19"]), sorted([sunday_a, sunday_b]))
+
+	def test_fee_debit_search_leaves_an_ambiguous_day_alone(self):
+		doc = self.register(
+			"MAIB POS",
+			"MAIB-fee-ambiguous",
+			[self.row(100, 3.07, 96.93, "RRN-FEE-AMBIG", transfer_date="2026-04-21")],
+		)
+		description = "Retinerea comisionului-operatiunile acceptare card"
+		self.bank_transaction(
+			withdrawal=3.07, description=description, supplier=self.supplier, date="2026-04-21"
+		)
+		self.bank_transaction(
+			withdrawal=1.53, description=description, supplier=self.supplier, date="2026-04-21"
+		)
+		self.bank_transaction(
+			withdrawal=1.54, description=description, supplier=self.supplier, date="2026-04-21"
+		)
+		fill_fee_debits(doc)
+		self.assertFalse(doc.fee_debits)
+
 	def test_reconciled_fee_debit_copies_its_journal_entry(self):
 		doc = self.register(
 			"MAIB POS",
