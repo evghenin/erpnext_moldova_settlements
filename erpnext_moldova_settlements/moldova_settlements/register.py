@@ -6,7 +6,7 @@
 import frappe
 from frappe import _
 from frappe.model.naming import set_new_name
-from frappe.utils import add_days, cint, flt, formatdate, getdate
+from frappe.utils import add_days, cint, flt, formatdate, get_datetime, getdate
 
 from erpnext_moldova_settlements.moldova_settlements.parsers.register_file import (
 	CARD_FEE_DESCRIPTION,
@@ -1495,9 +1495,8 @@ def _payment_candidates(doc, row, reference_field, ignore_customer=False):
 
 
 def _payment_match_date(row):
-	if row.payment_date or row.transfer_date:
-		return getdate(row.payment_date or row.transfer_date)
-	return None
+	paid_on = row.get("payment_date") or row.get("receipt_date") or row.get("transfer_date")
+	return getdate(paid_on) if paid_on else None
 
 
 def _receive_payment_candidates(doc, row, ignore_customer, posting_date=None):
@@ -1517,9 +1516,12 @@ def _receive_payment_candidates(doc, row, ignore_customer, posting_date=None):
 		filters["posting_date"] = posting_date
 	if doc.source == "MAIB POS" and doc.currency:
 		filters["paid_to_account_currency"] = doc.currency
-	return [
-		("payment_entry", name) for name in frappe.get_all("Payment Entry", filters=filters, pluck="name")
-	]
+	names = frappe.get_all("Payment Entry", filters=filters, pluck="name")
+	if doc.source == "MAIB POS":
+		names = _documents_for_reference("Payment Entry", names, "reference_no", row.external_number)
+		if len(names) > 1:
+			names = _closest_documents("Payment Entry", names, row.get("transaction_datetime"))
+	return [("payment_entry", name) for name in names]
 
 
 def _sales_invoice_candidates(doc, row, reference_field, ignore_customer):
@@ -1528,15 +1530,52 @@ def _sales_invoice_candidates(doc, row, reference_field, ignore_customer):
 		filters["currency"] = doc.currency
 	if row.customer and not ignore_customer:
 		filters["customer"] = row.customer
-	if reference_field:
-		filters[reference_field] = row.external_number
+	paid_on = _payment_match_date(row) if doc.source == "MAIB POS" else None
+	if paid_on:
+		filters["posting_date"] = paid_on
 	mode = doc.mode_of_payment if doc.source == "MAIB POS" else None
 	account = doc.clearing_account if doc.source == "MAIB POS" else None
-	return [
-		("sales_invoice", name)
+	names = [
+		name
 		for name in frappe.get_all("Sales Invoice", filters=filters, pluck="name")
 		if _invoice_has_payment(name, row.payment_amount, mode, account)
 	]
+	names = _documents_for_reference("Sales Invoice", names, reference_field, row.external_number)
+	if doc.source == "MAIB POS" and len(names) > 1:
+		names = _closest_documents("Sales Invoice", names, row.get("transaction_datetime"))
+	return [("sales_invoice", name) for name in names]
+
+
+def _documents_for_reference(doctype, names, field, number):
+	if not field or not number or not names:
+		return names
+	rows = frappe.get_all(doctype, filters={"name": ["in", names]}, fields=["name", field])
+	stored = {row.name: row.get(field) for row in rows}
+	exact = [name for name in names if stored.get(name) == number]
+	if exact:
+		return exact
+	return [name for name in names if not stored.get(name)]
+
+
+def _closest_documents(doctype, names, transaction_datetime):
+	if not transaction_datetime or len(names) <= 1:
+		return names
+	moment = get_datetime(transaction_datetime)
+	scored = sorted((_document_distance(doctype, name, moment), name) for name in names)
+	if scored[0][0] < scored[1][0]:
+		return [scored[0][1]]
+	return names
+
+
+def _document_distance(doctype, name, moment):
+	if doctype == "Sales Invoice":
+		posting_date, posting_time = frappe.db.get_value(
+			doctype, name, ["posting_date", "posting_time"]
+		)
+		posted = get_datetime(f"{getdate(posting_date)} {posting_time or '00:00:00'}")
+	else:
+		posted = get_datetime(frappe.db.get_value(doctype, name, "creation"))
+	return abs((posted - moment).total_seconds())
 
 
 def _invoice_has_payment(invoice, amount, mode_of_payment=None, account=None):

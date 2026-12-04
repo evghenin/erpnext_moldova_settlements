@@ -814,7 +814,7 @@ class TestSettlementRegister(FrappeTestCase):
 		row = self.row(137.44, 2.5, 134.94, "RRN-PE")
 		row["payment_date"] = "2026-09-07"
 		doc = self.register("MAIB POS", "MAIB-payment-entry", [row])
-		payment = self.payment(137.44)
+		payment = self.payment(137.44, reference="RRN-PE")
 		fill_payment_documents(doc)
 		self.assertEqual(doc.payments[0].payment_entry, payment)
 		self.assertFalse(doc.payments[0].sales_invoice)
@@ -824,10 +824,69 @@ class TestSettlementRegister(FrappeTestCase):
 		row = self.row(137.45, 2.5, 134.95, "RRN-OTHER-DAY")
 		row["payment_date"] = "2026-09-08"
 		doc = self.register("MAIB POS", "MAIB-other-day", [row])
-		self.payment(137.45)
+		self.payment(137.45, reference="RRN-OTHER-DAY")
 		fill_payment_documents(doc)
 		self.assertFalse(doc.payments[0].payment_entry)
 		self.assertFalse(doc.payments[0].sales_invoice)
+
+	def test_maib_pos_search_uses_the_reference_when_the_payment_stores_it(self):
+		row = self.row(141.3, 2.5, 138.8, "RRN-PE-MATCH")
+		row["payment_date"] = "2026-09-07"
+		doc = self.register("MAIB POS", "MAIB-payment-reference", [row])
+		self.payment(141.3, reference="RRN-OTHER")
+		payment = self.payment(141.3, reference="RRN-PE-MATCH")
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].payment_entry, payment)
+
+	def test_maib_pos_search_picks_the_payment_closest_to_the_card_transaction(self):
+		row = self.row(141.31, 2.5, 138.81, "RRN-PE-TIME")
+		row["payment_date"] = "2026-09-08"
+		row["transaction_datetime"] = "2026-09-08 18:39:44"
+		doc = self.register("MAIB POS", "MAIB-payment-time", [row])
+		early = self.payment(141.31, posting_date="2026-09-08")
+		payment = self.payment(141.31, posting_date="2026-09-08")
+		frappe.db.set_value("Payment Entry", early, "reference_no", "", update_modified=False)
+		frappe.db.set_value("Payment Entry", payment, "reference_no", "", update_modified=False)
+		frappe.db.set_value(
+			"Payment Entry", early, "creation", "2026-09-08 10:00:00", update_modified=False
+		)
+		frappe.db.set_value(
+			"Payment Entry", payment, "creation", "2026-09-08 18:39:50", update_modified=False
+		)
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].payment_entry, payment)
+
+	def test_maib_pos_search_leaves_two_payments_empty(self):
+		row = self.row(141.32, 2.5, 138.82, "RRN-PE-TWO")
+		row["payment_date"] = "2026-09-07"
+		doc = self.register("MAIB POS", "MAIB-two-payments", [row])
+		first = self.payment(141.32)
+		second = self.payment(141.32)
+		frappe.db.set_value("Payment Entry", first, "reference_no", "", update_modified=False)
+		frappe.db.set_value("Payment Entry", second, "reference_no", "", update_modified=False)
+		fill_payment_documents(doc)
+		self.assertFalse(doc.payments[0].payment_entry)
+		self.assertFalse(doc.payments[0].sales_invoice)
+
+	def test_maib_pos_search_matches_the_invoice_posted_on_the_payment_date(self):
+		row = self.row(141.2, 2.5, 138.7, "RRN-DAY")
+		row["payment_date"] = "2026-09-08"
+		row["transaction_datetime"] = "2026-09-08 18:39:44"
+		doc = self.register("MAIB POS", "MAIB-invoice-day", [row])
+		self.pos_invoice(141.2, posting_date="2026-09-07", posting_time="18:39:53")
+		invoice = self.pos_invoice(141.2, posting_date="2026-09-08", posting_time="18:39:53")
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].sales_invoice, invoice)
+
+	def test_maib_pos_search_picks_the_invoice_closest_to_the_card_transaction(self):
+		row = self.row(141.21, 2.5, 138.71, "RRN-TIME")
+		row["payment_date"] = "2026-09-08"
+		row["transaction_datetime"] = "2026-09-08 18:39:44"
+		doc = self.register("MAIB POS", "MAIB-invoice-time", [row])
+		self.pos_invoice(141.21, posting_date="2026-09-08", posting_time="10:00:00")
+		invoice = self.pos_invoice(141.21, posting_date="2026-09-08", posting_time="18:39:53")
+		fill_payment_documents(doc)
+		self.assertEqual(doc.payments[0].sales_invoice, invoice)
 
 	def test_maib_pos_search_uses_the_reference_when_the_invoice_stores_it(self):
 		if not _invoice_reference_field():
@@ -1113,18 +1172,18 @@ class TestSettlementRegister(FrappeTestCase):
 			values["customer"] = customer
 		return values
 
-	def payment(self, amount, paid_to=None):
+	def payment(self, amount, paid_to=None, posting_date="2026-09-07", reference=None):
 		payment = frappe.new_doc("Payment Entry")
 		payment.payment_type = "Receive"
 		payment.company = COMPANY
-		payment.posting_date = "2026-09-07"
+		payment.posting_date = posting_date
 		payment.mode_of_payment = self.mode
 		payment.party_type = "Customer"
 		payment.party = self.customer
 		payment.paid_amount = amount
 		payment.received_amount = amount
 		payment.paid_to = paid_to or self.clearing
-		payment.reference_no = frappe.generate_hash(length=10)
+		payment.reference_no = reference if reference is not None else frappe.generate_hash(length=10)
 		payment.reference_date = payment.posting_date
 		payment.setup_party_account_field()
 		payment.set_missing_values()
@@ -1132,18 +1191,21 @@ class TestSettlementRegister(FrappeTestCase):
 		payment.paid_amount = amount
 		payment.received_amount = amount
 		payment.mode_of_payment = self.mode
+		payment.reference_no = reference if reference is not None else payment.reference_no
 		payment.insert()
 		payment.submit()
 		return payment.name
 
-	def pos_invoice(self, amount, reference=None):
+	def pos_invoice(self, amount, reference=None, posting_date="2026-09-07", posting_time=None):
 		invoice = frappe.new_doc("Sales Invoice")
 		invoice.company = COMPANY
 		invoice.customer = self.customer
 		invoice.is_pos = 1
 		invoice.currency = "MDL"
 		invoice.set_posting_time = 1
-		invoice.posting_date = "2026-09-07"
+		invoice.posting_date = posting_date
+		if posting_time:
+			invoice.posting_time = posting_time
 		invoice.append(
 			"items",
 			{
