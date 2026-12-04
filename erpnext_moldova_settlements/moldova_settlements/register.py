@@ -238,19 +238,10 @@ def fill_fee_debits(doc):
 			if row.settlement_register_fee == fee.name and row.bank_transaction
 		]
 		existing_sum = sum(flt(row.amount) for row in existing)
-		if existing and flt(existing_sum, 2) == flt(fee.fee_amount, 2):
+		needed = flt(flt(fee.fee_amount, 2) - flt(existing_sum, 2), 2)
+		if needed <= 0:
 			continue
-		fresh = [
-			bt
-			for bt in _bank_transactions(
-				doc, fee.credit_date, CARD_FEE_DESCRIPTION, "withdrawal", settings.supplier
-			)
-			if bt.name not in used
-		]
-		incoming = sum(flt(bt.withdrawal) for bt in fresh)
-		if flt(existing_sum + incoming, 2) != flt(fee.fee_amount, 2):
-			continue
-		for bt in fresh:
+		for bt in _fee_debit_matches(doc, fee.credit_date, needed, settings.supplier, used):
 			doc.append(
 				"fee_debits",
 				{
@@ -1672,6 +1663,49 @@ def _deposit_matches(doc, row, description, supplier, used):
 		if matches:
 			return matches
 	return []
+
+
+def _fee_debit_matches(doc, credit_date, amount, supplier, used):
+	"""Match fee withdrawals by amount, starting on the statement date.
+
+	MAIB often posts several withdrawals for one fee day (by card type), and posts
+	a weekend or holiday fee on the next working day. Look ahead one day at a time
+	for up to ten days. The first day with exactly one unused subset that sums to
+	the needed amount wins; several such subsets leave the fee unmatched.
+	"""
+	start = getdate(credit_date)
+	for offset in range(PAYOUT_LOOKAHEAD_DAYS + 1):
+		candidates = [
+			bt
+			for bt in _bank_transactions(
+				doc, add_days(start, offset), CARD_FEE_DESCRIPTION, "withdrawal", supplier
+			)
+			if bt.name not in used
+		]
+		if not candidates:
+			continue
+		subsets = _withdrawal_subsets(candidates, amount)
+		if len(subsets) == 1:
+			return subsets[0]
+		if len(subsets) > 1:
+			return []
+	return []
+
+
+def _withdrawal_subsets(candidates, amount):
+	target = flt(amount, 2)
+	n = len(candidates)
+	if not n or target <= 0:
+		return []
+	if n > 12:
+		total = flt(sum(flt(bt.withdrawal) for bt in candidates), 2)
+		return [list(candidates)] if total == target else []
+	found = []
+	for mask in range(1, 1 << n):
+		subset = [candidates[i] for i in range(n) if mask & (1 << i)]
+		if flt(sum(flt(bt.withdrawal) for bt in subset), 2) == target:
+			found.append(subset)
+	return found
 
 
 def _deposits_on_date(doc, credit_date, amount, description, supplier, used):
