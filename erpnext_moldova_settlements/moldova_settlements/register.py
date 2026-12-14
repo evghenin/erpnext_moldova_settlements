@@ -1654,15 +1654,41 @@ def _deposit_matches(doc, row, description, supplier, used):
 
 	MAIB pays a weekend or holiday as its own transfer on the next working day,
 	so those sources keep looking one day at a time for up to ten days.
+	MegaMega can pay long after the transfer date printed in the file. When the
+	guest payment date is later, the search continues through ten days after it.
 	The first day that has a match wins; several matches on that day stay unresolved.
 	"""
 	start = getdate(row.credit_date)
-	span = PAYOUT_LOOKAHEAD_DAYS if doc.source in MAIB_SOURCES else 0
-	for offset in range(span + 1):
+	for offset in range(_deposit_lookahead(doc, row) + 1):
 		matches = _deposits_on_date(doc, add_days(start, offset), row.transfer_amount, description, supplier, used)
 		if matches:
 			return matches
 	return []
+
+
+def _deposit_lookahead(doc, row):
+	if doc.source in MAIB_SOURCES:
+		return PAYOUT_LOOKAHEAD_DAYS
+	if doc.source != "MegaMega":
+		return 0
+	start = getdate(row.credit_date)
+	latest = start
+	for payment in doc.payments:
+		if not payment.payment_date or not _payment_in_deposit(payment, row, start):
+			continue
+		paid = getdate(payment.payment_date)
+		if paid > latest:
+			latest = paid
+	gap = (latest - start).days
+	if gap <= 0:
+		return 0
+	return gap + PAYOUT_LOOKAHEAD_DAYS
+
+
+def _payment_in_deposit(payment, row, start):
+	if row.name and payment.settlement_register_deposit == row.name:
+		return True
+	return bool(payment.transfer_date) and str(getdate(payment.transfer_date)) == str(start)
 
 
 def _fee_debit_matches(doc, credit_date, amount, supplier, used):
