@@ -45,6 +45,48 @@ def novapay_file(number, payments):
 	return _write(f"Реестр платежей №{number}.XLSX", rows)
 
 
+def megamega_promo_file():
+	"""Black Friday sheet: extra price columns, and the fee is not taken from the accepted payment."""
+	rows = [
+		{"B": "BLACK FRIDAY"},
+		{"B": "РЕЕСТР ПЕРЕВОДОВ ОТ MEGAMEGA COMPANY SRL"},
+		{"B": "Получатель:", "E": '"Sample Merchant" S.R.L'},
+		{"B": "Дата:", "E": str(_serial(date(2026, 11, 30)))},
+		{
+			"B": "№",
+			"C": "Дата перечисления средств",
+			"D": "Дата приема средств",
+			"E": "Сумма принятого платежа",
+			"F": "Изначальная цена поставшщика",
+			"G": "Сумма поставщика без доп скидки megamega",
+			"H": "Сумма удержанного вознаграждения",
+			"I": "Сума к перечислению",
+		},
+		{
+			"B": "1",
+			"C": str(_serial(date(2026, 11, 3))),
+			"D": str(_serial(date(2026, 11, 23))),
+			"E": "80",
+			"F": "120",
+			"G": "100",
+			"H": "18.596000000000002",
+			"I": "81.404000000000002",
+		},
+		{
+			"B": "2",
+			"C": str(_serial(date(2026, 11, 2))),
+			"D": str(_serial(date(2026, 11, 25))),
+			"E": "40",
+			"F": "67",
+			"G": "50.25",
+			"H": "9.3465",
+			"I": "40.9035",
+		},
+		{"B": "Всего:"},
+	]
+	return _write("Реестр платежей BF.XLSX", rows)
+
+
 def megamega_file():
 	rows = [
 		{"B": "РЕЕСТР ПЕРЕВОДОВ ОТ MEGAMEGA COMPANY SRL"},

@@ -119,15 +119,26 @@ def _transfer_columns(header):
 		elif "прием" in label and "дат" in label:
 			found["receipt"] = column
 		elif "принятого" in label:
-			found["payment"] = column
+			found["accepted"] = column
 		elif "вознагражд" in label:
 			found["fee"] = column
 		elif "перечислен" in label:
 			found["net"] = column
 		elif "фио" in label:
 			found["payer"] = column
+		elif "изначальн" in label:
+			found["list_price"] = column
+		elif "скид" in label:
+			found["settlement"] = column
 		elif "ен" in label:
 			found["external"] = column
+	# A Black Friday sheet still has the accepted payment, but the fee and the
+	# net are calculated from the supplier price without MegaMega's own extra
+	# discount. That price is what the hotel is settled for.
+	if "settlement" in found:
+		found["payment"] = found["settlement"]
+	elif "accepted" in found:
+		found["payment"] = found["accepted"]
 	missing = {"transfer", "receipt", "payment", "fee", "net"} - set(found)
 	if missing:
 		raise RegisterFileError("The payment table is missing columns.")

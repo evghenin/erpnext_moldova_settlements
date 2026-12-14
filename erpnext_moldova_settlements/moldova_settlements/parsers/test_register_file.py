@@ -14,6 +14,7 @@ from erpnext_moldova_settlements.moldova_settlements.parsers.sample_workbook imp
 	ecomm_daily_file,
 	ecomm_month_file,
 	megamega_file,
+	megamega_promo_file,
 	novapay_file,
 	pos_month_file,
 )
@@ -65,6 +66,26 @@ class TestRegisterFile(unittest.TestCase):
 		self.assertEqual(row["fee_amount"], Decimal("13.00"))
 		self.assertEqual(row["net_amount"], Decimal("87.00"))
 		self.assertEqual(row["payment_amount"], row["fee_amount"] + row["net_amount"])
+
+	def test_megamega_promo_settles_the_supplier_price_without_the_extra_discount(self):
+		parsed = _parse(megamega_promo_file())
+		self.assertEqual(parsed["source"], "MegaMega")
+		self.assertEqual(parsed["posting_date"], "2026-11-30")
+		self.assertEqual(parsed["register_number"], "MM-2026-11-03-100.00-2026-11-23")
+		self.assertEqual(len(parsed["payments"]), 2)
+		first, second = parsed["payments"]
+		self.assertEqual(first["payment_date"], "2026-11-23")
+		self.assertEqual(first["transfer_date"], "2026-11-03")
+		self.assertEqual(first["payment_amount"], Decimal("100.00"))
+		self.assertEqual(first["fee_amount"], Decimal("18.60"))
+		self.assertEqual(first["net_amount"], Decimal("81.40"))
+		self.assertEqual(first["payment_amount"], first["fee_amount"] + first["net_amount"])
+		self.assertEqual(second["payment_date"], "2026-11-25")
+		self.assertEqual(second["transfer_date"], "2026-11-02")
+		self.assertEqual(second["payment_amount"], Decimal("50.25"))
+		self.assertEqual(second["fee_amount"], Decimal("9.35"))
+		self.assertEqual(second["net_amount"], Decimal("40.90"))
+		self.assertEqual(second["payment_amount"], second["fee_amount"] + second["net_amount"])
 
 	def test_maib_pos_autorizat_totals_and_transfer_dates(self):
 		parsed = _parse(pos_month_file("aDetailPayRep_lunar_autorizat20261002_Sample SmartPOS.xlsx"))
