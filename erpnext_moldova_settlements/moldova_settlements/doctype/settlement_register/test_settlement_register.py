@@ -720,6 +720,41 @@ class TestSettlementRegister(FrappeTestCase):
 		fill_deposit_transactions(doc)
 		self.assertEqual(doc.deposits[0].bank_transaction, match)
 
+	def test_megamega_deposit_search_follows_a_payment_that_arrives_later(self):
+		doc = self.register(
+			"MegaMega",
+			"MM-late-payout",
+			[self.row(183, 34.04, 148.96, "MM-LATE", transfer_date="2026-11-03")],
+		)
+		doc.payments[0].payment_date = "2026-11-23"
+		doc.save()
+		description = "Conform contractul"
+		match = self.bank_transaction(
+			deposit=148.96, description=description, supplier=self.supplier, date="2026-11-24"
+		)
+		self.bank_transaction(
+			deposit=148.96, description=description, supplier=self.supplier, date="2026-12-04"
+		)
+		fill_deposit_transactions(doc)
+		self.assertEqual(doc.deposits[0].bank_transaction, match)
+
+	def test_megamega_deposit_search_stays_on_the_transfer_date_when_it_is_later(self):
+		doc = self.register(
+			"MegaMega",
+			"MM-transfer-day",
+			[self.row(100, 13, 87, "MM-DAY", transfer_date="2026-07-06")],
+		)
+		doc.payments[0].payment_date = "2026-06-17"
+		doc.save()
+		self.bank_transaction(
+			deposit=87,
+			description="Conform contractul nr 100",
+			supplier=self.supplier,
+			date="2026-07-07",
+		)
+		fill_deposit_transactions(doc)
+		self.assertFalse(doc.deposits[0].bank_transaction)
+
 	def test_fee_debit_search_adds_missing_rows_and_keeps_existing_ones(self):
 		doc = self.register(
 			"MAIB POS",
