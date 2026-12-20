@@ -115,6 +115,7 @@ The MAIB POS report has no transfer period.,В отчёте MAIB POS нет пе
 The MAIB POS report must use one currency.,В отчёте MAIB POS должна быть одна валюта.
 The bank account belongs to another company.,Банковский счёт относится к другой компании.
 "The file is not a NovaPay, MegaMega, or MAIB POS register.","Файл не является реестром NovaPay, MegaMega или MAIB POS."
+The file is not a readable workbook.,Файл нельзя прочитать как книгу Excel.
 The monthly settled report does not create a register.,Месячный отчёт decontat не создаёт реестр.
 The payment table is missing columns.,В таблице платежей не хватает колонок.
 The payment table was not found.,Таблица платежей не найдена.

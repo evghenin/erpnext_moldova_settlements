@@ -26,6 +26,15 @@ from erpnext_moldova_settlements.moldova_settlements.register import (
 
 COMPANY = "_Settlements Co"
 _ONE_PAYMENT = [{"payment": "100.00", "fee": "3.00", "net": "97.00", "external": "SHIP-1001"}]
+_INVOICE_PDF = (
+	b"%PDF-1.3\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<\n/Producer (pypdf)\n>>\nendobj\n"
+	b"2 0 obj\n<<\n/Type /Pages\n/Count 1\n/Kids [ 4 0 R ]\n>>\nendobj\n"
+	b"3 0 obj\n<<\n/Type /Catalog\n/Pages 2 0 R\n>>\nendobj\n"
+	b"4 0 obj\n<<\n/Type /Page\n/Resources <<\n>>\n/MediaBox [ 0.0 0.0 72 72 ]\n/Parent 2 0 R\n>>\nendobj\n"
+	b"xref\n0 5\n0000000000 65535 f \n0000000015 00000 n \n0000000054 00000 n \n"
+	b"0000000113 00000 n \n0000000162 00000 n \ntrailer\n<<\n/Size 5\n/Root 3 0 R\n/Info 1 0 R\n>>\n"
+	b"startxref\n254\n%%EOF\n"
+)
 test_ignore = [
 	"Account",
 	"Bank Account",
@@ -1094,6 +1103,57 @@ class TestSettlementRegister(FrappeTestCase):
 			{"parent": mail, "handler": "erpnext_moldova_settlements.inbox.handle_inbound_email"},
 			["status", "reference_doctype", "reference_name", "error"],
 			as_dict=True,
+		)
+
+	def test_invoice_pdf_is_skipped_by_the_inbox_handler(self):
+		if not frappe.db.exists("DocType", "Supplier Inbox Email"):
+			self.skipTest("Supplier Inbox is not installed")
+		if frappe.db.exists("DocType", "Supplier Inbox Settings"):
+			frappe.db.set_single_value("Supplier Inbox Settings", "enabled", 1)
+		mail = frappe.get_doc({"doctype": "Supplier Inbox Email"}).insert(ignore_permissions=True)
+		attached = save_file(
+			"ARAX-IMPEX-INVOICE.pdf", _INVOICE_PDF, "Supplier Inbox Email", mail.name, is_private=1
+		)
+		if attached.file_name != "ARAX-IMPEX-INVOICE.pdf":
+			frappe.db.set_value(
+				"File", attached.name, "file_name", "ARAX-IMPEX-INVOICE.pdf", update_modified=False
+			)
+		frappe.db.delete(
+			"Supplier Inbox Email Handler",
+			{"parent": mail.name, "handler": "erpnext_moldova_settlements.inbox.handle_inbound_email"},
+		)
+		mail.reload()
+		mail.append(
+			"handlers",
+			{
+				"handler": "erpnext_moldova_settlements.inbox.handle_inbound_email",
+				"status": "Queued",
+			},
+		)
+		mail.save(ignore_permissions=True)
+		from erpnext_moldova_inbox.moldova_supplier_inbox.dispatch import run_handler
+
+		run_handler(mail.name, "erpnext_moldova_settlements.inbox.handle_inbound_email")
+		row = self._inbox_handler_row(mail.name)
+		self.assertEqual(row.status, "Skipped", row.error)
+		self.assertFalse(row.reference_name)
+
+	def test_invoice_pdf_does_not_block_a_register_on_the_same_email(self):
+		path = novapay_file(
+			"10000000020",
+			[{"payment": "100.00", "fee": "3.00", "net": "97.00", "external": "SHIP-1020"}],
+		)
+		mail = self._inbox_with_register_file(path)
+		attached = save_file(
+			"ARAX-IMPEX-INVOICE.pdf", _INVOICE_PDF, "Supplier Inbox Email", mail, is_private=1
+		)
+		if attached.file_name != "ARAX-IMPEX-INVOICE.pdf":
+			frappe.db.set_value(
+				"File", attached.name, "file_name", "ARAX-IMPEX-INVOICE.pdf", update_modified=False
+			)
+		name = self._run_inbox_handler(mail)
+		self.assertEqual(
+			frappe.db.get_value("Settlement Register", name, "register_number"), "NP-10000000020"
 		)
 
 	def test_megamega_submit_does_not_post_a_fee_journal(self):
