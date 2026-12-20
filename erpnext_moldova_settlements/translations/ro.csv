@@ -118,6 +118,7 @@ The MAIB POS report has no transfer period.,Raportul MAIB POS nu are perioada tr
 The MAIB POS report must use one currency.,Raportul MAIB POS trebuie să aibă o singură valută.
 The bank account belongs to another company.,Contul bancar aparține altei companii.
 "The file is not a NovaPay, MegaMega, or MAIB POS register.","Fișierul nu este un registru NovaPay, MegaMega sau MAIB POS."
+The file is not a readable workbook.,Fișierul nu poate fi citit ca registru de calcul.
 The monthly settled report does not create a register.,Raportul lunar decontat nu creează un registru.
 The payment table is missing columns.,Tabelului de plăți îi lipsesc coloane.
 The payment table was not found.,Tabelul plăților nu a fost găsit.

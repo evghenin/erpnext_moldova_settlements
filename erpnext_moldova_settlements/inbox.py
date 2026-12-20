@@ -50,6 +50,8 @@ def handle_inbound_email(inbound_email):
 	)
 	created = None
 	for row in files:
+		if not (row.file_name or "").lower().endswith(".xlsx"):
+			continue
 		file_doc = frappe.db.get_value("File", {"file_url": row.file_url}, "name")
 		if not file_doc:
 			continue

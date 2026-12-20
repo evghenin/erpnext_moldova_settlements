@@ -5,8 +5,10 @@
 
 import hashlib
 import re
+import zipfile
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from xml.etree.ElementTree import ParseError
 
 from erpnext_moldova_settlements.moldova_settlements.parsers.xlsx import worksheet_rows
 
@@ -55,12 +57,15 @@ class UnreadableTime(RegisterFileError):
 def parse_register_file(path, filename):
 	name = filename or ""
 	lower = name.lower()
-	if lower.endswith(".csv"):
+	if not lower.endswith(".xlsx"):
 		raise RegisterFileError("This file is not a settlement register.")
 	if _monthly_settled_name(lower):
 		raise SettledMonthReport("The monthly settled report does not create a register.")
 
-	rows = worksheet_rows(path, preferred_sheet="MDL")
+	try:
+		rows = worksheet_rows(path, preferred_sheet="MDL")
+	except (OSError, zipfile.BadZipFile, IndexError, KeyError, ValueError, ParseError) as exc:
+		raise RegisterFileError("The file is not a readable workbook.") from exc
 	text = "\n".join(" ".join(row.values()) for row in rows[:12])
 	if "TerminalID" in text and "DataTransferului" in text:
 		return _parse_maib(rows, name)

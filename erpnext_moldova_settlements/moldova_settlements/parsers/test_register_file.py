@@ -1,10 +1,13 @@
 # Copyright (c) 2026, Evgheni Nemerenco and contributors
 # For license information, please see license.txt
 
+import tempfile
 import unittest
 from decimal import Decimal
+from pathlib import Path
 
 from erpnext_moldova_settlements.moldova_settlements.parsers.register_file import (
+	RegisterFileError,
 	SettledMonthReport,
 	_monthly_settled_name,
 	_settled_month,
@@ -145,3 +148,15 @@ class TestRegisterFile(unittest.TestCase):
 		self.assertEqual(row["payment_amount"], Decimal("100.00"))
 		self.assertEqual(row["fee_amount"], Decimal("3.00"))
 		self.assertEqual(row["net_amount"], Decimal("97.00"))
+
+	def test_pdf_is_not_a_register(self):
+		path = Path(tempfile.mkdtemp()) / "ARAX-IMPEX-INVOICE.pdf"
+		path.write_bytes(b"%PDF-1.4 not a workbook")
+		with self.assertRaises(RegisterFileError):
+			parse_register_file(str(path), path.name)
+
+	def test_xlsx_name_that_is_not_a_workbook_is_rejected(self):
+		path = Path(tempfile.mkdtemp()) / "register.xlsx"
+		path.write_bytes(b"%PDF-1.4 not a workbook")
+		with self.assertRaises(RegisterFileError):
+			parse_register_file(str(path), path.name)
